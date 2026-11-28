@@ -1,8 +1,18 @@
-{ pkgs, system }:
+{
+  pkgs,
+  system,
+  # Extra command-line flags, always passed to Helium. A string (as in the
+  # Nixpkgs Chromium packages) or a list of separate arguments. Override with
+  # `helium.override { commandLineArgs = [ "--enable-features=..." ]; }`.
+  commandLineArgs ? "",
+}:
 
 let
   inherit (pkgs) lib;
   release = import ./version.nix;
+
+  extraFlags =
+    if lib.isList commandLineArgs then lib.escapeShellArgs commandLineArgs else commandLineArgs;
 
   platforms = {
     x86_64-linux = "x86_64";
@@ -120,6 +130,7 @@ pkgs.stdenv.mkDerivation {
 
   nativeBuildInputs = [
     pkgs.autoPatchelfHook
+    pkgs.imagemagick
     pkgs.makeWrapper
     pkgs.wrapGAppsHook3
   ];
@@ -172,10 +183,16 @@ pkgs.stdenv.mkDerivation {
     makeShellWrapper "$out/opt/helium/helium" "$out/bin/helium" \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibraries}" \
       --prefix XDG_DATA_DIRS : "${pkgs.gtk3}/share/gsettings-schemas/gtk+3-${pkgs.gtk3.version}" \
-      --prefix PATH : "${lib.makeBinPath [ pkgs.coreutils pkgs.xdg-utils ]}" \
+      --prefix PATH : "${
+        lib.makeBinPath [
+          pkgs.coreutils
+          pkgs.xdg-utils
+        ]
+      }" \
       --set-default CHROME_VERSION_EXTRA nix \
       --add-flags "--disable-breakpad" \
-      --add-flags "\''${NIXOS_OZONE_WL:+\''${WAYLAND_DISPLAY:+--ozone-platform-hint=auto --enable-features=WaylandWindowDecorations --enable-wayland-ime=true}}"
+      --add-flags "\''${NIXOS_OZONE_WL:+\''${WAYLAND_DISPLAY:+--ozone-platform-hint=auto --enable-features=WaylandWindowDecorations --enable-wayland-ime=true}}" \
+      --add-flags ${lib.escapeShellArg extraFlags}
 
     desktopFile="$(find "$out/opt/helium" -maxdepth 4 -type f -name '*.desktop' | head -n1 || true)"
     if [ -n "$desktopFile" ]; then
@@ -184,14 +201,19 @@ pkgs.stdenv.mkDerivation {
         --replace-warn 'Exec=helium' "Exec=$out/bin/helium"
     fi
 
-    for size in 16 24 32 48 64 128 256; do
-      icon="$(find "$out/opt/helium" -type f \
-        \( -name "product_logo_$size.png" -o -name "helium_$size.png" \) \
-        | head -n1 || true)"
-      if [ -n "$icon" ]; then
-        install -Dm644 "$icon" \
-          "$out/share/icons/hicolor/''${size}x''${size}/apps/helium.png"
-      fi
+    # Upstream ships only a 256 px logo. Smaller sizes are scaled from it, so
+    # panels, mixers and notifications get a sharp icon instead of a blurry
+    # runtime downscale.
+    logo="$out/opt/helium/product_logo_256.png"
+    if [ ! -f "$logo" ]; then
+      echo "product_logo_256.png not found in the release archive" >&2
+      exit 1
+    fi
+    install -Dm644 "$logo" "$out/share/icons/hicolor/256x256/apps/helium.png"
+    for size in 16 24 32 48 64 128; do
+      mkdir -p "$out/share/icons/hicolor/''${size}x''${size}/apps"
+      magick "$logo" -resize "''${size}x''${size}" \
+        "$out/share/icons/hicolor/''${size}x''${size}/apps/helium.png"
     done
 
     runHook postInstall
@@ -226,7 +248,9 @@ pkgs.stdenv.mkDerivation {
 
     test -e "$out/opt/helium/libvulkan.so.1"
     test -f "$out/share/applications/helium.desktop"
-    test -f "$out/share/icons/hicolor/256x256/apps/helium.png"
+    for size in 16 24 32 48 64 128 256; do
+      test -s "$out/share/icons/hicolor/''${size}x''${size}/apps/helium.png"
+    done
     grep -qx 'Icon=helium' "$out/share/applications/helium.desktop"
     runHook postInstallCheck
   '';
@@ -239,7 +263,10 @@ pkgs.stdenv.mkDerivation {
   meta = {
     description = "Fast, private Chromium-based web browser";
     homepage = "https://github.com/imputnet/helium-linux";
-    license = with lib.licenses; [ gpl3Only bsd3 ];
+    license = with lib.licenses; [
+      gpl3Only
+      bsd3
+    ];
     mainProgram = "helium";
     platforms = builtins.attrNames platforms;
     sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];

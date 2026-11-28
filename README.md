@@ -47,7 +47,11 @@ Both architectures use the matching official signed Linux tarball and are tested
 - Desktop entry and application icon integration
 - Runtime libraries patched into a reproducible Nix closure, including the libraries Helium loads on demand (PulseAudio/PipeWire audio, Wayland screen sharing, VA-API, Vulkan); see [`docs/RUNTIME.md`](docs/RUNTIME.md)
 - Native Wayland when `NIXOS_OZONE_WL=1` is set, as with the Nixpkgs Chromium packages
+- Extra command-line flags through `helium.override { commandLineArgs = [ ... ]; }`
+- NixOS and Home Manager modules (`programs.helium`) with flags and, on NixOS, enterprise policies
+- Icons from 16 to 256 px, so panels and audio mixers show a sharp Helium icon
 - Flake packages, apps, overlays, checks, and development shells for both supported Linux architectures
+- A check that plays audio in headless Helium and verifies the stream is named "Helium" with the `helium` icon
 - Daily upstream release checks
 - A safe manual update button in GitHub Actions
 - Signature verification with Helium's published signing key
@@ -57,15 +61,78 @@ This repository packages Helium; it does not build Chromium or Helium from sourc
 
 ## NixOS
 
-Add the flake input and install the package:
+Add the flake input and enable the module:
 
 ```nix
+# flake.nix
 {
   inputs.helium-nix.url = "github:madebycli/helium-nix";
 
-  environment.systemPackages = [
-    inputs.helium-nix.packages.${pkgs.system}.helium
-  ];
+  outputs = { nixpkgs, helium-nix, ... }: {
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      modules = [
+        helium-nix.nixosModules.default
+        ./configuration.nix
+      ];
+    };
+  };
+}
+```
+
+```nix
+# configuration.nix
+{
+  programs.helium = {
+    enable = true;
+    commandLineArgs = [ "--force-dark-mode" ];
+    # Written to /etc/chromium/policies/managed/helium.json.
+    policies = {
+      PasswordManagerEnabled = false;
+    };
+  };
+
+  # Native Wayland for Helium and other Chromium-based browsers.
+  environment.sessionVariables.NIXOS_OZONE_WL = "1";
+
+  # Audio with Helium's own name and icon in the mixer needs the PulseAudio
+  # interface of PipeWire (the default with services.pipewire).
+  services.pipewire = {
+    enable = true;
+    pulse.enable = true;
+  };
+}
+```
+
+Helium keeps Chromium's policy directory, so policies set here also apply to Chromium on the same machine, and `programs.chromium` policies also apply to Helium.
+
+Without the module, install the package directly:
+
+```nix
+environment.systemPackages = [
+  inputs.helium-nix.packages.${pkgs.stdenv.hostPlatform.system}.helium
+];
+```
+
+## Home Manager
+
+```nix
+{
+  imports = [ inputs.helium-nix.homeModules.default ];
+
+  programs.helium = {
+    enable = true;
+    commandLineArgs = [ "--force-dark-mode" ];
+  };
+}
+```
+
+Chromium-based browsers read enterprise policies only from `/etc` on Linux, so policies are available through the NixOS module only.
+
+## Extra flags without a module
+
+```nix
+inputs.helium-nix.packages.${pkgs.stdenv.hostPlatform.system}.helium.override {
+  commandLineArgs = [ "--force-dark-mode" ];
 }
 ```
 
@@ -85,9 +152,13 @@ For both `x86_64-linux` and `aarch64-linux`:
 ```text
 packages.<system>.{default,helium}
 apps.<system>.{default,helium}
-checks.<system>
+checks.<system>.{helium,release-metadata,audio-stream,modules,formatting}
 legacyPackages.<system>.helium
 devShells.<system>.default
+formatter.<system>
+overlays.default
+nixosModules.{default,helium}
+homeModules.{default,helium}
 ```
 
 ## Automatic updates

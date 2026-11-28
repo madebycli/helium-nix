@@ -25,7 +25,10 @@ The release archive `helium-<version>-<arch>_linux.tar.xz` from
 | `apparmor.cfg` | AppArmor profile for distributions that use AppArmor |
 
 `package.nix` copies everything to `$out/opt/helium`, patches the ELF files
-with `autoPatchelfHook`, and creates `$out/bin/helium` as a wrapper.
+with `autoPatchelfHook`, and creates `$out/bin/helium` as a wrapper. The
+desktop entry is installed unchanged except for the absolute `Exec=` path, and
+the 256 px logo is installed as the `helium` icon together with 16 to 128 px
+copies scaled from it.
 
 ## Two kinds of library dependencies
 
@@ -84,8 +87,9 @@ the wrapper, PipeWire (through `pipewire-pulse`) or PulseAudio receives the
 properties above, and mixers resolve the icon `helium` from
 `share/icons/hicolor/256x256/apps/helium.png`.
 
-Verified with a PulseAudio null sink and a headless Helium playing a WebAudio
-tone:
+The flake check `audio-stream` (`tests/audio-stream.nix`) guards this: it
+starts a PulseAudio null sink, plays a WebAudio tone in headless Helium and
+fails unless the stream reports these properties. Its output:
 
 ```text
 Sink Input #0
@@ -108,6 +112,7 @@ Sink Input #0
 | `CHROME_VERSION_EXTRA=nix` (default only) | Upstream asks packagers to set this so bug reports show the source |
 | `--disable-breakpad` | No crash uploads |
 | `NIXOS_OZONE_WL=1` + `WAYLAND_DISPLAY` | Starts natively on Wayland, same as the Nixpkgs Chromium and Chrome wrappers |
+| `commandLineArgs` | Extra flags from `helium.override { commandLineArgs = ...; }` or the modules |
 
 The wrapper is a shell script on purpose. `wrapGAppsHook3` replaces
 `makeWrapper` with the binary wrapper, which cannot evaluate the
