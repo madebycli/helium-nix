@@ -17,40 +17,97 @@ let
     inherit hash;
   };
 
-  runtimeLibraries = with pkgs; [
-    alsa-lib
-    at-spi2-atk
-    at-spi2-core
-    atk
-    cairo
-    cups
-    dbus
-    expat
+  # Libraries listed in the ELF NEEDED entries of the official `helium` binary
+  # (`readelf -d helium`). Without them the browser does not start at all.
+  linkedLibraries = with pkgs; [
+    alsa-lib # libasound.so.2
+    at-spi2-atk # libatk-bridge-2.0.so.0
+    at-spi2-core # libatspi.so.0
+    atk # libatk-1.0.so.0
+    cairo # libcairo.so.2
+    cups # libcups.so.2
+    dbus # libdbus-1.so.3
+    expat # libexpat.so.1
+    glib # libglib/gobject/gio-2.0.so.0
+    libgbm # libgbm.so.1
+    libx11 # libX11.so.6
+    libxcb # libxcb.so.1
+    libxcomposite # libXcomposite.so.1
+    libxdamage # libXdamage.so.1
+    libxext # libXext.so.6
+    libxfixes # libXfixes.so.3
+    libxkbcommon # libxkbcommon.so.0
+    libxrandr # libXrandr.so.2
+    nspr # libnspr4.so
+    nss # libnss3.so, libsmime3.so
+    pango # libpango-1.0.so.0
+    stdenv.cc.cc.lib # libgcc_s.so.1
+    systemd # libudev.so.1
+  ];
+
+  # Libraries Chromium opens at runtime with dlopen(). autoPatchelfHook cannot
+  # see them, so a missing entry never breaks the build; the browser silently
+  # falls back or loses the feature instead. Every soname below is checked in
+  # installCheckPhase.
+  dlopenLibraries = with pkgs; [
+    # Audio. Without libpulse.so.0 Helium logs "Falling back to ALSA" and plays
+    # through the ALSA compatibility layer. PipeWire then shows the stream as
+    # "PipeWire ALSA [helium]" without an icon. With libpulse Helium sets
+    # application.name=Helium and application.icon_name=helium on its streams.
+    libpulseaudio # libpulse.so.0
+
+    # Screen and window sharing on Wayland (WebRTC via xdg-desktop-portal).
+    pipewire # libpipewire-0.3.so.0
+
+    # Hardware video decoding/encoding through VA-API.
+    libva # libva.so.2, libva-drm.so.2
+
+    # Vulkan loader. Replaces the copy bundled in the tarball, because the
+    # Nixpkgs loader also searches the NixOS driver directory.
+    vulkan-loader # libvulkan.so.1
+
+    # GPU (OpenGL/EGL via glvnd) and GPU blocklist detection.
+    libglvnd # libGL.so.1, libEGL.so.1
+    mesa
+    pciutils # libpci.so.3
+
+    # GTK 3 UI, file chooser and system notifications.
+    gdk-pixbuf
+    gtk3 # libgtk-3.so.0, libgdk-3.so.0
+    libnotify
+
+    # Fonts and text rendering.
     fontconfig
     freetype
-    gdk-pixbuf
-    glib
-    gsettings-desktop-schemas
-    gtk3
-    libdrm
-    libglvnd
-    libnotify
-    libx11
-    libxcb
-    libxcomposite
-    libxdamage
-    libxext
-    libxfixes
-    libxkbcommon
-    libxrandr
-    mesa
-    nspr
-    nss
-    pango
-    stdenv.cc.cc.lib
-    systemd
+
+    # Wayland and X11 extras.
     wayland
+    libxcursor # libXcursor.so.1, cursor themes under X11
+
+    # Web Speech API (speechSynthesis) through speech-dispatcher.
+    speechd-minimal # libspeechd.so.2
+
+    gsettings-desktop-schemas
+    libdrm
     zlib
+  ];
+
+  runtimeLibraries = linkedLibraries ++ dlopenLibraries;
+
+  # Sonames that must resolve from the wrapper's LD_LIBRARY_PATH. Keep this in
+  # sync with the comments above.
+  requiredDlopenSonames = [
+    "libpulse.so.0"
+    "libpipewire-0.3.so.0"
+    "libva.so.2"
+    "libva-drm.so.2"
+    "libvulkan.so.1"
+    "libGL.so.1"
+    "libEGL.so.1"
+    "libpci.so.3"
+    "libgtk-3.so.0"
+    "libXcursor.so.1"
+    "libspeechd.so.2"
   ];
 in
 pkgs.stdenv.mkDerivation {
@@ -67,7 +124,9 @@ pkgs.stdenv.mkDerivation {
     pkgs.wrapGAppsHook3
   ];
 
-  buildInputs = runtimeLibraries;
+  # adwaita-icon-theme provides the icons used by the GTK file chooser;
+  # wrapGAppsHook3 adds it to XDG_DATA_DIRS.
+  buildInputs = runtimeLibraries ++ [ pkgs.adwaita-icon-theme ];
 
   # The official archive includes optional Qt input-method shims. Helium itself
   # is Chromium/GTK based, so these optional Sonames are not runtime requirements.
@@ -94,15 +153,29 @@ pkgs.stdenv.mkDerivation {
 
     cp -a "$heliumRoot/." "$out/opt/helium/"
 
+    # Use the Nixpkgs Vulkan loader instead of the bundled copy, so Vulkan
+    # finds the drivers NixOS installs under /run/opengl-driver.
+    if [ -e "$out/opt/helium/libvulkan.so.1" ]; then
+      rm "$out/opt/helium/libvulkan.so.1"
+      ln -s "${lib.getLib pkgs.vulkan-loader}/lib/libvulkan.so.1" "$out/opt/helium/libvulkan.so.1"
+    fi
+
     # GTK keeps its compiled GSettings schemas in a versioned subdirectory
     # rather than in the ordinary share root. The upstream binary does not
     # know the Nix store layout, so expose that directory explicitly. Without
     # it GTK aborts as soon as the file chooser settings are read.
-    makeWrapper "$out/opt/helium/helium" "$out/bin/helium" \
+    #
+    # makeShellWrapper is used on purpose: wrapGAppsHook3 turns makeWrapper
+    # into the binary wrapper, which cannot expand the NIXOS_OZONE_WL
+    # expression below. NIXOS_OZONE_WL=1 is the standard NixOS switch for
+    # native Wayland in Chromium-based browsers.
+    makeShellWrapper "$out/opt/helium/helium" "$out/bin/helium" \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibraries}" \
       --prefix XDG_DATA_DIRS : "${pkgs.gtk3}/share/gsettings-schemas/gtk+3-${pkgs.gtk3.version}" \
       --prefix PATH : "${lib.makeBinPath [ pkgs.coreutils pkgs.xdg-utils ]}" \
-      --add-flags "--disable-breakpad"
+      --set-default CHROME_VERSION_EXTRA nix \
+      --add-flags "--disable-breakpad" \
+      --add-flags "\''${NIXOS_OZONE_WL:+\''${WAYLAND_DISPLAY:+--ozone-platform-hint=auto --enable-features=WaylandWindowDecorations --enable-wayland-ime=true}}"
 
     desktopFile="$(find "$out/opt/helium" -maxdepth 4 -type f -name '*.desktop' | head -n1 || true)"
     if [ -n "$desktopFile" ]; then
@@ -130,6 +203,31 @@ pkgs.stdenv.mkDerivation {
     test -x "$out/bin/helium"
     test -x "$out/opt/helium/helium"
     "$out/bin/helium" --version >/dev/null
+
+    # Every library Helium loads with dlopen() must resolve from the wrapper's
+    # library path, otherwise features fail silently at runtime.
+    libraryPath="${lib.makeLibraryPath runtimeLibraries}"
+    missing=0
+    for soname in ${lib.escapeShellArgs requiredDlopenSonames}; do
+      found=""
+      IFS=: read -ra dirs <<< "$libraryPath"
+      for dir in "''${dirs[@]}"; do
+        if [ -e "$dir/$soname" ]; then
+          found="$dir/$soname"
+          break
+        fi
+      done
+      if [ -z "$found" ]; then
+        echo "missing runtime library: $soname" >&2
+        missing=1
+      fi
+    done
+    [ "$missing" -eq 0 ]
+
+    test -e "$out/opt/helium/libvulkan.so.1"
+    test -f "$out/share/applications/helium.desktop"
+    test -f "$out/share/icons/hicolor/256x256/apps/helium.png"
+    grep -qx 'Icon=helium' "$out/share/applications/helium.desktop"
     runHook postInstallCheck
   '';
 

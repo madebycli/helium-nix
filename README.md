@@ -45,7 +45,8 @@ Both architectures use the matching official signed Linux tarball and are tested
 
 - Native Nix packages built from Helium's official Linux tarballs
 - Desktop entry and application icon integration
-- Runtime libraries patched into a reproducible Nix closure
+- Runtime libraries patched into a reproducible Nix closure, including the libraries Helium loads on demand (PulseAudio/PipeWire audio, Wayland screen sharing, VA-API, Vulkan); see [`docs/RUNTIME.md`](docs/RUNTIME.md)
+- Native Wayland when `NIXOS_OZONE_WL=1` is set, as with the Nixpkgs Chromium packages
 - Flake packages, apps, overlays, checks, and development shells for both supported Linux architectures
 - Daily upstream release checks
 - A safe manual update button in GitHub Actions
